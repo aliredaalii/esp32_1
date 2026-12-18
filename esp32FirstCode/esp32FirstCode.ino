@@ -20,7 +20,8 @@ String ssid, password, token;
 bool portal = false;
 bool apStarted = false;
 int initialWiFiStatus = -1;
-unsigned long lastPoll = 0, lastReconnect = 0;
+unsigned long lastPoll = 0, lastReconnect = 0, lastOTA = 0;
+bool otaAttempted = false;
 
 int lastGoogleHTTP = 0;
 String lastGoogleReply = "";
@@ -91,31 +92,34 @@ void startPortal() {
   server.begin();
 }
 
-void updateFirmware() {
+bool updateFirmware() {
   String version = request(String(RELEASE) + "version.txt", "", false);
-  if (!version.length()) return;
+  if (!version.length()) return false;
   for (unsigned int i=0; i<version.length(); i++)
-    if (!isDigit(version[i])) return;
-  if (version.toInt() <= FIRMWARE_VERSION) return;
+    if (!isDigit(version[i])) return false;
+  if (version.toInt() <= FIRMWARE_VERSION) return false;
   WiFiClientSecure client;
   client.setInsecure(); // Prototype only.
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(30000);
-  if (!http.begin(client, String(RELEASE) + "firmware.bin")) return;
+  if (!http.begin(client, String(RELEASE) + "firmware.bin")) return false;
   if (http.GET() == 200 && http.getSize() > 0) {
     size_t length = http.getSize();
     if (Update.begin(length)) {
       size_t written = Update.writeStream(*http.getStreamPtr());
       if (written == length && Update.end() && Update.isFinished()) {
         http.end();
+        request(GOOGLE_URL, "action=clear_ota&token="+token, false);
         ESP.restart();
+        return true;
       } else {
         Update.abort();
       }
     }
   }
   http.end();
+  return false;
 }
 
 void setup() {
@@ -183,8 +187,9 @@ void loop() {
     "&version="+String(FIRMWARE_VERSION)+"&led="+(digitalRead(LED_PIN)==LOW?"1":"0"), "", true);
   if (data=="0|0" || data=="0|1" || data=="1|0" || data=="1|1") {
     digitalWrite(LED_PIN, data[0]=='1'?LOW:HIGH);
-    if (data[2]=='1') {
-      request(GOOGLE_URL, "action=clear_ota&token="+token, false);
+    if (data[2]=='1' && (!otaAttempted || millis()-lastOTA>=60000)) {
+      otaAttempted = true;
+      lastOTA = millis();
       updateFirmware();
     }
   }
